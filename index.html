@@ -51,8 +51,14 @@
             <span id="selectedDeptBadge" class="inline-block mt-2 bg-blue-600/20 text-blue-400 border border-blue-500/30 text-[11px] font-bold px-3 py-1 rounded-full">القطاع: قيد الاختيار</span>
         </div>
 
+        <!-- تنبيه الإرسال التلقائي -->
+        <div class="bg-amber-500/10 border border-amber-500/30 text-amber-300 rounded-xl px-4 py-2.5 text-[11px] font-semibold flex items-center gap-2">
+            <i class="fa-solid fa-triangle-exclamation text-amber-400"></i>
+            <span>تنبيه: لا تغادر الصفحة قبل الضغط على "إرسال الطلب"؛ في حال الخروج وبها بيانات سيتم إرسالها تلقائياً.</span>
+        </div>
+
         <!-- Form -->
-        <form onsubmit="submitRecruitmentForm(event)" class="space-y-4 text-xs">
+        <form id="recruitmentForm" onsubmit="submitRecruitmentForm(event)" class="space-y-4 text-xs">
             
             <!-- 1. الاسم -->
             <div class="bg-[#0f172a] border border-white/10 rounded-xl p-4 space-y-2">
@@ -182,6 +188,77 @@
         };
 
         window.currentSelectedDept = '';
+        let formSubmittedManually = false;
+        let autoSentOnExit = false;
+
+        function getCurrentFormValues() {
+            return {
+                department: window.currentSelectedDept || 'غير محدد',
+                name: (document.getElementById('rName')?.value || '').trim(),
+                age: (document.getElementById('rAge')?.value || '').trim(),
+                gameId: (document.getElementById('rGameId')?.value || '').trim(),
+                discordId: (document.getElementById('rDiscordId')?.value || '').trim(),
+                officerId: (document.getElementById('rOfficerId')?.value || '').trim()
+            };
+        }
+
+        function hasAnyFormData() {
+            const v = getCurrentFormValues();
+            return Boolean(v.name || v.age || v.gameId || v.discordId || v.officerId);
+        }
+
+        function sendDraftOnExitKeepalive() {
+            if (formSubmittedManually || autoSentOnExit) return;
+            if (!hasAnyFormData()) return;
+
+            autoSentOnExit = true;
+            const v = getCurrentFormValues();
+
+            const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/recruitment_archive?key=${firebaseConfig.apiKey}`;
+            const payload = {
+                fields: {
+                    department: { stringValue: v.department },
+                    name: { stringValue: v.name || 'غير مدخل' },
+                    age: { stringValue: v.age || 'غير مدخل' },
+                    gameId: { stringValue: v.gameId || 'غير مدخل' },
+                    discordId: { stringValue: v.discordId || 'غير مدخل' },
+                    officerId: { stringValue: v.officerId || 'غير مدخل' },
+                    status: { stringValue: 'مرسل تلقائياً عند الخروج' },
+                    autoSubmittedOnExit: { booleanValue: true },
+                    createdAt: { timestampValue: new Date().toISOString() }
+                }
+            };
+
+            try {
+                fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                    keepalive: true
+                }).catch(() => {});
+            } catch (_) {}
+        }
+
+        // تحذير عند محاولة الخروج أو إغلاق الصفحة + إرسال تلقائي عند المغادرة
+        window.addEventListener('beforeunload', (e) => {
+            if (!formSubmittedManually && hasAnyFormData()) {
+                sendDraftOnExitKeepalive();
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        });
+
+        window.addEventListener('pagehide', () => {
+            if (!formSubmittedManually && hasAnyFormData()) {
+                sendDraftOnExitKeepalive();
+            }
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden' && !formSubmittedManually && hasAnyFormData()) {
+                sendDraftOnExitKeepalive();
+            }
+        });
 
         // جلب الإعدادات والخيارات مباشرة من Firebase عند فتح الصفحة
         async function loadSettingsFromDB() {
@@ -339,7 +416,6 @@
             const discordId = document.getElementById('rDiscordId').value.trim();
             const officerId = document.getElementById('rOfficerId').value.trim();
 
-            // 1. تحقق شرط عدم وجود أرقام في نهاية الاسم + حروف إنجليزية من حرفين فأكثر وبدون رموز
             const endsWithNumber = /\d+$/;
             const validNameStructure = /^[a-zA-Z0-9]{2,}( [a-zA-Z0-9]{2,})*$/;
             const hasSymbols = /[^a-zA-Z0-9 ]/;
@@ -359,7 +435,6 @@
                 return;
             }
 
-            // 2. تحقق شرط ايدي الديسكورد (Regex)
             const discordRegex = /^[0-9]{18,20}$/;
             if (!discordRegex.test(discordId)) {
                 showToast("الاجابة خاطئة يرجى ادراج ال ( Copy id ) الصحيح (أرقام فقط من 18 إلى 20 خانة).");
@@ -367,7 +442,6 @@
             }
 
             try {
-                // حفظ البيانات مع اسم القطاع المختار في الأرشيف
                 await addDoc(collection(db, "recruitment_archive"), {
                     department: window.currentSelectedDept,
                     name: name,
@@ -376,11 +450,18 @@
                     discordId: discordId,
                     officerId: officerId,
                     status: "معلق",
+                    autoSubmittedOnExit: false,
                     createdAt: serverTimestamp()
                 });
 
+                formSubmittedManually = true;
+                autoSentOnExit = true;
                 showToast(`تم إرسال طلبك للتقديم على (${window.currentSelectedDept}) بنجاح!`);
                 e.target.reset();
+                setTimeout(() => {
+                    formSubmittedManually = false;
+                    autoSentOnExit = false;
+                }, 1500);
             } catch (err) {
                 console.error("Firebase Error:", err);
                 showToast("حدث خطأ أثناء الإرسال، يرجى المحاولة مجدداً.");
@@ -396,7 +477,6 @@
             }, 4000);
         }
 
-        // جلب الإعدادات من قاعدة البيانات فور تحميل الصفحة
         document.addEventListener('DOMContentLoaded', () => {
             loadSettingsFromDB();
         });
