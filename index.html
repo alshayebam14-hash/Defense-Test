@@ -54,7 +54,7 @@
         <!-- تنبيه الإرسال التلقائي -->
         <div class="bg-amber-500/10 border border-amber-500/30 text-amber-300 rounded-xl px-4 py-2.5 text-[11px] font-semibold flex items-center gap-2">
             <i class="fa-solid fa-triangle-exclamation text-amber-400"></i>
-            <span>تنبيه: لا تغادر الصفحة قبل الضغط على "إرسال الطلب"؛ في حال الخروج وبها بيانات سيتم إرسالها تلقائياً.</span>
+            <span>تنبيه: لا تغادر الصفحة قبل الضغط على "إرسال الطلب"؛ في حال الخروج بعد إكمال جميع البيانات سيتم إرسالها مرة واحدة تلقائياً.</span>
         </div>
 
         <!-- Form -->
@@ -97,7 +97,7 @@
                        class="w-full bg-[#161f33] border border-white/10 rounded-lg p-3 text-white focus:outline-none focus:border-blue-500 font-mono">
             </div>
 
-            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl text-sm transition-all shadow-lg shadow-blue-600/30">
+            <button type="submit" id="submitBtn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl text-sm transition-all shadow-lg shadow-blue-600/30">
                 إرسال الطلب
             </button>
         </form>
@@ -188,12 +188,13 @@
         };
 
         window.currentSelectedDept = '';
+        let manualSubmitInFlight = false;
         let formSubmittedManually = false;
         let autoSentOnExit = false;
 
         function getCurrentFormValues() {
             return {
-                department: window.currentSelectedDept || 'غير محدد',
+                department: (window.currentSelectedDept || '').trim(),
                 name: (document.getElementById('rName')?.value || '').trim(),
                 age: (document.getElementById('rAge')?.value || '').trim(),
                 gameId: (document.getElementById('rGameId')?.value || '').trim(),
@@ -202,28 +203,78 @@
             };
         }
 
+        function validateFormValues(v) {
+            if (!v.department || !v.name || !v.age || !v.gameId || !v.discordId || !v.officerId) {
+                return "يرجى تعبئة جميع الحقول المطلوبة.";
+            }
+
+            const endsWithNumber = /\d+$/;
+            const validNameStructure = /^[a-zA-Z0-9]{2,}( [a-zA-Z0-9]{2,})*$/;
+            const hasSymbols = /[^a-zA-Z0-9 ]/;
+
+            if (hasSymbols.test(v.name)) {
+                return "خطأ في الاسم: يجب أن يتكون من حروف وأرقام فقط وبدون رموز.";
+            }
+            if (endsWithNumber.test(v.name)) {
+                return "خطأ في الاسم: يمنع وجود أرقام في نهاية الاسم.";
+            }
+            if (!validNameStructure.test(v.name)) {
+                return "خطأ في الاسم: يجب أن تكون كل كلمة مكونة من حرفين فأكثر.";
+            }
+
+            const ageNum = Number(v.age);
+            if (!Number.isFinite(ageNum) || ageNum < 12 || ageNum > 99) {
+                return "خطأ في العمر: يجب أن يكون بين 12 و 99.";
+            }
+
+            const discordRegex = /^[0-9]{18,20}$/;
+            if (!discordRegex.test(v.discordId)) {
+                return "الاجابة خاطئة يرجى ادراج ال ( Copy id ) الصحيح (أرقام فقط من 18 إلى 20 خانة).";
+            }
+
+            return null;
+        }
+
         function hasAnyFormData() {
             const v = getCurrentFormValues();
             return Boolean(v.name || v.age || v.gameId || v.discordId || v.officerId);
         }
 
-        function sendDraftOnExitKeepalive() {
-            if (formSubmittedManually || autoSentOnExit) return;
-            if (!hasAnyFormData()) return;
+        function getSubmissionFingerprint(v) {
+            return `${v.department}|${v.name.toLowerCase()}|${v.age}|${v.gameId}|${v.discordId}|${v.officerId}`;
+        }
+
+        function wasAlreadySent(fingerprint) {
+            if (sessionStorage.getItem('grave_last_sent_fp') === fingerprint) return true;
+            return false;
+        }
+
+        function markAsSent(fingerprint) {
+            sessionStorage.setItem('grave_last_sent_fp', fingerprint);
+        }
+
+        function sendCompleteFormOnExitOnce() {
+            if (formSubmittedManually || manualSubmitInFlight || autoSentOnExit) return;
+
+            const v = getCurrentFormValues();
+            if (validateFormValues(v) !== null) return;
+
+            const fp = getSubmissionFingerprint(v);
+            if (wasAlreadySent(fp)) return;
 
             autoSentOnExit = true;
-            const v = getCurrentFormValues();
+            markAsSent(fp);
 
             const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/recruitment_archive?key=${firebaseConfig.apiKey}`;
             const payload = {
                 fields: {
                     department: { stringValue: v.department },
-                    name: { stringValue: v.name || 'غير مدخل' },
-                    age: { stringValue: v.age || 'غير مدخل' },
-                    gameId: { stringValue: v.gameId || 'غير مدخل' },
-                    discordId: { stringValue: v.discordId || 'غير مدخل' },
-                    officerId: { stringValue: v.officerId || 'غير مدخل' },
-                    status: { stringValue: 'مرسل تلقائياً عند الخروج' },
+                    name: { stringValue: v.name },
+                    age: { stringValue: v.age },
+                    gameId: { stringValue: v.gameId },
+                    discordId: { stringValue: v.discordId },
+                    officerId: { stringValue: v.officerId },
+                    status: { stringValue: 'معلق' },
                     autoSubmittedOnExit: { booleanValue: true },
                     createdAt: { timestampValue: new Date().toISOString() }
                 }
@@ -239,25 +290,17 @@
             } catch (_) {}
         }
 
-        // تحذير عند محاولة الخروج أو إغلاق الصفحة + إرسال تلقائي عند المغادرة
+        // تحذير عند محاولة الخروج إذا كان هناك بيانات مكتوبة ولم تُرسل بعد
         window.addEventListener('beforeunload', (e) => {
-            if (!formSubmittedManually && hasAnyFormData()) {
-                sendDraftOnExitKeepalive();
+            if (!formSubmittedManually && !manualSubmitInFlight && hasAnyFormData()) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         });
 
+        // إرسال تلقائي مرة واحدة فقط عند الخروج الفعلي إذا كانت البيانات كاملة
         window.addEventListener('pagehide', () => {
-            if (!formSubmittedManually && hasAnyFormData()) {
-                sendDraftOnExitKeepalive();
-            }
-        });
-
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden' && !formSubmittedManually && hasAnyFormData()) {
-                sendDraftOnExitKeepalive();
-            }
+            sendCompleteFormOnExitOnce();
         });
 
         // جلب الإعدادات والخيارات مباشرة من Firebase عند فتح الصفحة
@@ -281,7 +324,6 @@
             window.renderSelectionButtons();
         }
 
-        // عرض خيارات القطاعات بالشاشة الأولى
         window.renderSelectionButtons = function() {
             const depts = window.appSettings.depts;
             const container = document.getElementById('deptButtonsContainer');
@@ -296,7 +338,6 @@
             `).join('');
         };
 
-        // اختيار قطاع
         window.selectDepartment = function(deptName) {
             window.currentSelectedDept = deptName;
             document.getElementById('deptSelectionModal').classList.add('hidden');
@@ -309,7 +350,6 @@
             document.getElementById('deptSelectionModal').classList.remove('hidden');
         };
 
-        // التعامل مع حساب المسؤول
         window.openAdminAuthModal = function() {
             document.getElementById('adminAuthModal').classList.remove('hidden');
             document.getElementById('adminAuthModal').classList.add('flex');
@@ -370,7 +410,6 @@
             renderAdminDeptList();
         };
 
-        // حفظ التغييرات مباشرة في قاعدة البيانات Firebase
         window.saveAdminSettings = async function() {
             const depts = window.appSettings.depts;
             depts.forEach((d, index) => {
@@ -400,9 +439,10 @@
             closeAdminPanelModal();
         };
 
-        // إرسال النموذج
+        // إرسال النموذج يدويًا مرة واحدة
         window.submitRecruitmentForm = async function(e) {
             e.preventDefault();
+            if (manualSubmitInFlight) return;
 
             if (!window.currentSelectedDept) {
                 showToast("يرجى اختيار القطاع المراد التقديم له أولاً!");
@@ -410,53 +450,40 @@
                 return;
             }
 
-            const name = document.getElementById('rName').value.trim();
-            const age = document.getElementById('rAge').value.trim();
-            const gameId = document.getElementById('rGameId').value.trim();
-            const discordId = document.getElementById('rDiscordId').value.trim();
-            const officerId = document.getElementById('rOfficerId').value.trim();
-
-            const endsWithNumber = /\d+$/;
-            const validNameStructure = /^[a-zA-Z0-9]{2,}( [a-zA-Z0-9]{2,})*$/;
-            const hasSymbols = /[^a-zA-Z0-9 ]/;
-
-            if (hasSymbols.test(name)) {
-                showToast("خطأ في الاسم: يجب أن يتكون من حروف وأرقام فقط وبدون رموز.");
+            const v = getCurrentFormValues();
+            const validationError = validateFormValues(v);
+            if (validationError) {
+                showToast(validationError);
                 return;
             }
 
-            if (endsWithNumber.test(name)) {
-                showToast("خطأ في الاسم: يمنع وجود أرقام في نهاية الاسم.");
+            const fp = getSubmissionFingerprint(v);
+            if (wasAlreadySent(fp)) {
+                showToast("تم إرسال هذا الطلب مسبقاً.");
                 return;
             }
 
-            if (!validNameStructure.test(name)) {
-                showToast("خطأ في الاسم: يجب أن تكون كل كلمة مكونة من حرفين فأكثر.");
-                return;
-            }
-
-            const discordRegex = /^[0-9]{18,20}$/;
-            if (!discordRegex.test(discordId)) {
-                showToast("الاجابة خاطئة يرجى ادراج ال ( Copy id ) الصحيح (أرقام فقط من 18 إلى 20 خانة).");
-                return;
-            }
+            manualSubmitInFlight = true;
+            const submitBtn = document.getElementById('submitBtn');
+            if (submitBtn) submitBtn.disabled = true;
 
             try {
                 await addDoc(collection(db, "recruitment_archive"), {
-                    department: window.currentSelectedDept,
-                    name: name,
-                    age: age,
-                    gameId: gameId,
-                    discordId: discordId,
-                    officerId: officerId,
+                    department: v.department,
+                    name: v.name,
+                    age: v.age,
+                    gameId: v.gameId,
+                    discordId: v.discordId,
+                    officerId: v.officerId,
                     status: "معلق",
                     autoSubmittedOnExit: false,
                     createdAt: serverTimestamp()
                 });
 
+                markAsSent(fp);
                 formSubmittedManually = true;
                 autoSentOnExit = true;
-                showToast(`تم إرسال طلبك للتقديم على (${window.currentSelectedDept}) بنجاح!`);
+                showToast(`تم إرسال طلبك للتقديم على (${v.department}) بنجاح!`);
                 e.target.reset();
                 setTimeout(() => {
                     formSubmittedManually = false;
@@ -465,6 +492,9 @@
             } catch (err) {
                 console.error("Firebase Error:", err);
                 showToast("حدث خطأ أثناء الإرسال، يرجى المحاولة مجدداً.");
+            } finally {
+                manualSubmitInFlight = false;
+                if (submitBtn) submitBtn.disabled = false;
             }
         };
 
